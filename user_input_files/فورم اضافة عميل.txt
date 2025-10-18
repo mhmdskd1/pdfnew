@@ -1,0 +1,1241 @@
+═══════════════════════════════════════════════════════════════════════════════
+                    دليل بناء نموذج إضافة العملاء الكامل
+═══════════════════════════════════════════════════════════════════════════════
+
+📦 المكتبات والاعتمادات المطلوبة:
+═══════════════════════════════════════════════════════════════════════════════
+
+Frontend:
+- react
+- react-hook-form
+- @hookform/resolvers
+- zod
+- @tanstack/react-query
+- lucide-react (للأيقونات)
+
+UI Components (استخدم shadcn/ui أو ابني مكونات مشابهة):
+- Dialog
+- Form
+- Input
+- Textarea
+- Button
+- Tabs
+- Alert
+
+Backend:
+- express
+- zod
+- drizzle-orm (أو أي ORM آخر)
+- node-fetch أو axios
+
+═══════════════════════════════════════════════════════════════════════════════
+📊 1. DATABASE SCHEMA (قاعدة البيانات)
+═══════════════════════════════════════════════════════════════════════════════
+
+-- PostgreSQL Schema:
+
+CREATE TABLE contacts (
+    id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id VARCHAR NOT NULL,
+    customer_number TEXT,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    iban TEXT NOT NULL,
+    vat_number TEXT,
+    btw_number TEXT,
+    kvk_number TEXT,
+    email TEXT,
+    phone TEXT,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+CREATE INDEX idx_contacts_user_id ON contacts(user_id);
+
+═══════════════════════════════════════════════════════════════════════════════
+📝 2. SCHEMA TYPES (TypeScript/Zod Validation)
+═══════════════════════════════════════════════════════════════════════════════
+
+// shared/schema.ts أو types/contact.ts
+
+import { z } from 'zod';
+
+// Zod Schema للتحقق من البيانات
+export const insertContactSchema = z.object({
+  userId: z.string().optional(),
+  customerNumber: z.string().optional(),
+  name: z.string().min(1, "اسم العميل مطلوب"),
+  address: z.string().min(1, "العنوان مطلوب"),
+  iban: z.string().min(1, "رقم IBAN مطلوب"),
+  vatNumber: z.string().optional(),
+  btwNumber: z.string().optional(),
+  kvkNumber: z.string().optional(),
+  email: z.string().email("البريد الإلكتروني غير صحيح").optional().or(z.literal("")),
+  phone: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+export type InsertContact = z.infer<typeof insertContactSchema>;
+
+export interface Contact {
+  id: string;
+  userId: string;
+  customerNumber: string | null;
+  name: string;
+  address: string;
+  iban: string;
+  vatNumber: string | null;
+  btwNumber: string | null;
+  kvkNumber: string | null;
+  email: string | null;
+  phone: string | null;
+  notes: string | null;
+  createdAt: Date;
+}
+
+═══════════════════════════════════════════════════════════════════════════════
+🔧 3. BACKEND API ROUTES (Express.js)
+═══════════════════════════════════════════════════════════════════════════════
+
+// server/routes.ts أو routes/contacts.ts
+
+import express from 'express';
+import { insertContactSchema } from './schema';
+
+const router = express.Router();
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A) إدارة العملاء (CRUD Operations)
+// ═══════════════════════════════════════════════════════════════════════════
+
+// إنشاء عميل جديد
+router.post("/api/contacts", async (req, res) => {
+  try {
+    const userId = req.user?.id || "demo-user"; // استبدل بنظام المصادقة الخاص بك
+    
+    const validatedContact = insertContactSchema.parse({
+      ...req.body,
+      userId,
+    });
+
+    // حفظ في قاعدة البيانات
+    const contact = await db.insert('contacts').values(validatedContact).returning();
+    
+    res.json(contact);
+  } catch (error) {
+    console.error('Error creating contact:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// جلب جميع العملاء
+router.get("/api/contacts", async (req, res) => {
+  try {
+    const userId = req.user?.id || "demo-user";
+    
+    const contacts = await db
+      .select()
+      .from('contacts')
+      .where('user_id', userId);
+    
+    res.json(contacts);
+  } catch (error) {
+    console.error('Error fetching contacts:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// تحديث بيانات عميل
+router.patch("/api/contacts/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const updates = req.body;
+    
+    const updatedContact = await db
+      .update('contacts')
+      .set(updates)
+      .where('id', id)
+      .returning();
+    
+    if (!updatedContact) {
+      return res.status(404).json({ error: "العميل غير موجود" });
+    }
+    
+    res.json(updatedContact);
+  } catch (error) {
+    console.error('Error updating contact:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// حذف عميل
+router.delete("/api/contacts/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const deleted = await db
+      .delete('contacts')
+      .where('id', id)
+      .returning();
+    
+    if (!deleted) {
+      return res.status(404).json({ error: "العميل غير موجود" });
+    }
+    
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Error deleting contact:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// B) التحقق من البيانات (Validation APIs)
+// ═══════════════════════════════════════════════════════════════════════════
+
+// التحقق من رقم BTW (VIES API)
+router.post("/api/validate/btw", async (req, res) => {
+  try {
+    const { btwNumber } = req.body;
+    
+    if (!btwNumber) {
+      return res.status(400).json({ error: "رقم BTW مطلوب" });
+    }
+
+    const cleanNumber = btwNumber.replace(/\s/g, '').toUpperCase();
+    
+    // التحقق من الصيغة
+    if (!cleanNumber.startsWith('NL') || cleanNumber.length < 12) {
+      return res.status(400).json({ 
+        valid: false, 
+        error: "صيغة رقم BTW غير صحيحة. يجب أن يبدأ بـ NL ويتبعه 9 أرقام و B و رقمين" 
+      });
+    }
+
+    // استخراج رقم VAT
+    const vatNumber = cleanNumber.substring(2);
+    const viesUrl = `https://ec.europa.eu/taxation_customs/vies/rest-api/ms/NL/vat/${vatNumber}`;
+
+    const response = await fetch(viesUrl);
+    const data = await response.json();
+
+    if (data.isValid) {
+      res.json({
+        valid: true,
+        companyName: data.name || '',
+        companyAddress: data.address || '',
+        countryCode: data.countryCode,
+        vatNumber: cleanNumber
+      });
+    } else {
+      res.json({
+        valid: false,
+        error: "رقم BTW غير صحيح أو غير موجود في السجل الأوروبي"
+      });
+    }
+  } catch (error) {
+    console.error('Error validating BTW:', error);
+    res.status(500).json({ 
+      valid: false, 
+      error: "فشل التحقق من رقم BTW. يرجى المحاولة لاحقاً" 
+    });
+  }
+});
+
+// التحقق من رقم KVK (Overheid.io API)
+router.post("/api/validate/kvk", async (req, res) => {
+  try {
+    const { kvkNumber } = req.body;
+    
+    if (!kvkNumber) {
+      return res.status(400).json({ error: "رقم KVK مطلوب" });
+    }
+
+    const cleanNumber = kvkNumber.replace(/\s/g, '');
+    
+    // التحقق من الصيغة (8 أرقام)
+    const kvkPattern = /^\d{8}$/;
+    
+    if (!kvkPattern.test(cleanNumber)) {
+      return res.json({
+        valid: false,
+        error: "صيغة رقم KVK غير صحيحة. يجب أن يتكون من 8 أرقام بالضبط"
+      });
+    }
+
+    const overheidApiKey = process.env.OVERHEID_API_KEY;
+    
+    if (!overheidApiKey) {
+      console.error('OVERHEID_API_KEY is not configured');
+      return res.json({
+        valid: false,
+        error: "خدمة التحقق من KVK غير متاحة حالياً"
+      });
+    }
+
+    const overheidUrl = `https://api.overheid.io/openkvk?filters[dossiernummer]=${cleanNumber}`;
+
+    const response = await fetch(overheidUrl, {
+      headers: {
+        'ovio-api-key': overheidApiKey,
+        'Accept': 'application/json'
+      }
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      
+      if (data?._embedded?.resultaten?.length > 0) {
+        const company = data._embedded.resultaten[0];
+        const companyName = company.handelsnaam || company.naam || '';
+        const postcode = company.postcode || '';
+        const plaats = company.plaats || '';
+        const straat = company.straat || '';
+        const huisnummer = company.huisnummer || '';
+        
+        let companyAddress = '';
+        if (straat && huisnummer) {
+          companyAddress = `${straat} ${huisnummer}`;
+          if (postcode) {
+            companyAddress += `, ${postcode}`;
+          }
+          if (plaats) {
+            companyAddress += ` ${plaats}`;
+          }
+        } else if (postcode && plaats) {
+          companyAddress = `${postcode} ${plaats}`;
+        }
+        
+        res.json({
+          valid: true,
+          kvkNumber: cleanNumber,
+          companyName: companyName,
+          companyAddress: companyAddress,
+          message: "رقم KVK صحيح ✓"
+        });
+      } else {
+        res.json({
+          valid: false,
+          error: "رقم KVK غير موجود في السجل التجاري الهولندي"
+        });
+      }
+    } else {
+      res.json({
+        valid: false,
+        error: "فشل الاتصال بخدمة التحقق من KVK"
+      });
+    }
+  } catch (error) {
+    console.error('Error validating KVK:', error);
+    res.status(500).json({ 
+      valid: false, 
+      error: "حدث خطأ أثناء التحقق من رقم KVK" 
+    });
+  }
+});
+
+export default router;
+
+═══════════════════════════════════════════════════════════════════════════════
+⚛️ 4. FRONTEND COMPONENT (React)
+═══════════════════════════════════════════════════════════════════════════════
+
+// components/AddCustomerDialog.tsx
+
+import { useState, useEffect } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation } from "@tanstack/react-query";
+import { z } from "zod";
+import { insertContactSchema, Contact } from "@shared/schema";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { Loader2, CheckCircle, XCircle, Shield, Save, AlertCircle } from "lucide-react";
+
+const formSchema = insertContactSchema.extend({
+  userId: z.string().optional(),
+});
+
+type FormData = z.infer<typeof formSchema>;
+
+interface AddCustomerDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCustomerAdded?: (customer: any) => void;
+  existingContact?: Contact | null;
+}
+
+interface ValidationState {
+  status: 'idle' | 'loading' | 'success' | 'error';
+  message?: string;
+}
+
+type VerificationState = 'not_verified' | 'verifying' | 'verified' | 'failed';
+
+export function AddCustomerDialog({ 
+  open, 
+  onOpenChange,
+  onCustomerAdded,
+  existingContact 
+}: AddCustomerDialogProps) {
+  const { toast } = useToast();
+  const [customerType, setCustomerType] = useState<'eu' | 'non-eu'>('eu');
+  const [btwValidation, setBtwValidation] = useState<ValidationState>({ status: 'idle' });
+  const [kvkValidation, setKvkValidation] = useState<ValidationState>({ status: 'idle' });
+  const [verificationState, setVerificationState] = useState<VerificationState>('not_verified');
+
+  const form = useForm<FormData>({
+    resolver: zodResolver(formSchema),
+    defaultValues: {
+      name: "",
+      address: "",
+      iban: "",
+      btwNumber: undefined,
+      kvkNumber: undefined,
+      email: undefined,
+      phone: undefined,
+      notes: undefined,
+    },
+  });
+
+  // تحميل البيانات عند التعديل
+  useEffect(() => {
+    if (existingContact) {
+      form.reset({
+        name: existingContact.name,
+        address: existingContact.address,
+        iban: existingContact.iban,
+        btwNumber: existingContact.btwNumber || undefined,
+        kvkNumber: existingContact.kvkNumber || undefined,
+        email: existingContact.email || undefined,
+        phone: existingContact.phone || undefined,
+        notes: existingContact.notes || undefined,
+        userId: existingContact.userId,
+      });
+      
+      const hasEuData = existingContact.btwNumber || existingContact.kvkNumber;
+      setCustomerType(hasEuData ? 'eu' : 'non-eu');
+    }
+  }, [existingContact, form]);
+
+  // Mutation لإنشاء أو تحديث العميل
+  const createContactMutation = useMutation({
+    mutationFn: async (data: FormData) => {
+      if (existingContact) {
+        const res = await apiRequest('PATCH', `/api/contacts/${existingContact.id}`, data);
+        return res.json();
+      } else {
+        const res = await apiRequest('POST', '/api/contacts', data);
+        return res.json();
+      }
+    },
+    onSuccess: (customer) => {
+      toast({
+        title: existingContact ? "تم تحديث البيانات بنجاح" : "تم إضافة العميل بنجاح",
+        description: existingContact ? "تم حفظ التعديلات" : "تم حفظ بيانات العميل الجديد",
+      });
+      queryClient.invalidateQueries({ queryKey: ['/api/contacts'] });
+      onCustomerAdded?.(customer);
+      onOpenChange(false);
+      resetForm();
+    },
+    onError: (error: any) => {
+      toast({
+        title: "خطأ",
+        description: error.message || (existingContact ? "فشل تحديث العميل" : "فشل إضافة العميل"),
+        variant: "destructive",
+      });
+    },
+  });
+
+  // إعادة تعيين النموذج
+  const resetForm = () => {
+    form.reset();
+    setBtwValidation({ status: 'idle' });
+    setKvkValidation({ status: 'idle' });
+    setVerificationState('not_verified');
+  };
+
+  // التحقق من رقم BTW
+  const validateBTW = async () => {
+    const btwNumber = form.getValues('btwNumber');
+    
+    if (!btwNumber) {
+      return { valid: false, error: "يرجى إدخال رقم BTW" };
+    }
+
+    setBtwValidation({ status: 'loading' });
+
+    try {
+      const res = await apiRequest('POST', '/api/validate/btw', { btwNumber });
+      const response = await res.json();
+
+      if (response.valid) {
+        setBtwValidation({ 
+          status: 'success', 
+          message: 'رقم BTW صحيح ✓' 
+        });
+        
+        // ملء البيانات تلقائياً
+        if (response.companyName) {
+          form.setValue('name', response.companyName);
+        }
+        if (response.companyAddress) {
+          form.setValue('address', response.companyAddress.replace(/\n/g, ', '));
+        }
+
+        return { valid: true };
+      } else {
+        setBtwValidation({ 
+          status: 'error', 
+          message: response.error || 'رقم BTW غير صحيح' 
+        });
+        return { valid: false, error: response.error };
+      }
+    } catch (error: any) {
+      setBtwValidation({ 
+        status: 'error', 
+        message: 'فشل التحقق' 
+      });
+      return { valid: false, error: "فشل الاتصال بخدمة التحقق" };
+    }
+  };
+
+  // التحقق من رقم KVK
+  const validateKVK = async () => {
+    const kvkNumber = form.getValues('kvkNumber');
+    
+    if (!kvkNumber) {
+      return { valid: false, error: "يرجى إدخال رقم KVK" };
+    }
+
+    setKvkValidation({ status: 'loading' });
+
+    try {
+      const res = await apiRequest('POST', '/api/validate/kvk', { kvkNumber });
+      const response = await res.json();
+
+      if (response.valid) {
+        setKvkValidation({ 
+          status: 'success', 
+          message: 'رقم KVK صحيح ✓' 
+        });
+        
+        // ملء البيانات تلقائياً إذا لم تكن موجودة
+        if (response.companyName && !form.getValues('name')) {
+          form.setValue('name', response.companyName);
+        }
+        if (response.companyAddress && !form.getValues('address')) {
+          form.setValue('address', response.companyAddress);
+        }
+        
+        return { valid: true };
+      } else {
+        setKvkValidation({ 
+          status: 'error', 
+          message: response.error || 'رقم KVK غير صحيح' 
+        });
+        return { valid: false, error: response.error };
+      }
+    } catch (error: any) {
+      setKvkValidation({ 
+        status: 'error', 
+        message: 'فشل التحقق' 
+      });
+      return { valid: false, error: "فشل الاتصال بخدمة التحقق" };
+    }
+  };
+
+  // التحقق والتحضير للحفظ
+  const verifyAndPrepareForSave = async () => {
+    setVerificationState('verifying');
+
+    const [btwResult, kvkResult] = await Promise.all([
+      validateBTW(),
+      validateKVK()
+    ]);
+
+    if (!btwResult.valid || !kvkResult.valid) {
+      setVerificationState('failed');
+      
+      const errors = [];
+      if (!btwResult.valid) errors.push(btwResult.error || 'رقم BTW غير صحيح');
+      if (!kvkResult.valid) errors.push(kvkResult.error || 'رقم KVK غير صحيح');
+      
+      toast({
+        title: "فشل التحقق",
+        description: errors.join(' و '),
+        variant: "destructive",
+      });
+      
+      return;
+    }
+
+    setVerificationState('verified');
+    toast({
+      title: "تم التحقق بنجاح",
+      description: "يمكنك الآن حفظ بيانات العميل",
+    });
+  };
+
+  // معالج الإرسال
+  const onSubmit = (data: FormData) => {
+    if (existingContact) {
+      createContactMutation.mutate(data);
+      return;
+    }
+    
+    // للعملاء الأوروبيين: التحقق أولاً
+    if (customerType === 'eu' && verificationState !== 'verified') {
+      verifyAndPrepareForSave();
+      return;
+    }
+    
+    createContactMutation.mutate(data);
+  };
+
+  // أيقونات التحقق
+  const getValidationIcon = (state: ValidationState) => {
+    if (state.status === 'loading') {
+      return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />;
+    }
+    if (state.status === 'success') {
+      return <CheckCircle className="h-4 w-4 text-green-600" />;
+    }
+    if (state.status === 'error') {
+      return <XCircle className="h-4 w-4 text-red-600" />;
+    }
+    return null;
+  };
+
+  // تغيير نوع العميل
+  const handleTabChange = (value: string) => {
+    setCustomerType(value as 'eu' | 'non-eu');
+    resetForm();
+  };
+
+  // محتوى زر الإرسال
+  const getSubmitButtonContent = () => {
+    if (customerType === 'non-eu') {
+      return createContactMutation.isPending ? (
+        <>
+          <Loader2 className="h-4 w-4 ml-2 animate-spin" />
+          جاري الحفظ...
+        </>
+      ) : (
+        <>
+          <Save className="h-4 w-4 ml-2" />
+          {existingContact ? "تحديث البيانات" : "حفظ العميل"}
+        </>
+      );
+    }
+
+    if (verificationState === 'not_verified' || verificationState === 'failed') {
+      return (
+        <>
+          <Shield className="h-4 w-4 ml-2" />
+          تحقق من البيانات وحفظ
+        </>
+      );
+    }
+
+    if (verificationState === 'verifying') {
+      return (
+        <>
+          <Loader2 className="h-4 w-4 ml-2 animate-spin" />
+          جاري التحقق...
+        </>
+      );
+    }
+
+    if (verificationState === 'verified') {
+      return createContactMutation.isPending ? (
+        <>
+          <Loader2 className="h-4 w-4 ml-2 animate-spin" />
+          جاري الحفظ...
+        </>
+      ) : (
+        <>
+          <Save className="h-4 w-4 ml-2" />
+          {existingContact ? "تحديث البيانات" : "حفظ العميل"}
+        </>
+      );
+    }
+  };
+
+  // حالة تعطيل الزر
+  const isSubmitDisabled = () => {
+    if (customerType === 'non-eu') {
+      return createContactMutation.isPending;
+    }
+    return verificationState === 'verifying' || createContactMutation.isPending;
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            {existingContact ? "تعديل بيانات العميل" : "إضافة عميل جديد"}
+          </DialogTitle>
+        </DialogHeader>
+
+        <Tabs value={customerType} onValueChange={handleTabChange} dir="rtl">
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="eu">
+              عميل داخل الاتحاد الأوروبي
+            </TabsTrigger>
+            <TabsTrigger value="non-eu">
+              عميل خارج الاتحاد الأوروبي
+            </TabsTrigger>
+          </TabsList>
+
+          <Form {...form}>
+            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+              {/* تبويب العملاء الأوروبيين */}
+              <TabsContent value="eu" className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="name"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>اسم العميل *</FormLabel>
+                        <FormControl>
+                          <Input 
+                            {...field} 
+                            placeholder="اسم الشركة أو العميل"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="email"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>البريد الإلكتروني</FormLabel>
+                        <FormControl>
+                          <Input 
+                            {...field}
+                            value={field.value || ""}
+                            type="email"
+                            placeholder="example@company.com"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name="address"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>العنوان *</FormLabel>
+                      <FormControl>
+                        <Textarea 
+                          {...field}
+                          placeholder="العنوان الكامل للعميل"
+                          rows={2}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="iban"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>رقم IBAN *</FormLabel>
+                      <FormControl>
+                        <Input 
+                          {...field}
+                          placeholder="NL91ABNA0417164300"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="btwNumber"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>رقم BTW *</FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input 
+                              {...field}
+                              value={field.value || ""}
+                              placeholder="NL868499146B01"
+                              onChange={(e) => {
+                                field.onChange(e);
+                                if (verificationState === 'verified' || verificationState === 'failed') {
+                                  setVerificationState('not_verified');
+                                  setBtwValidation({ status: 'idle' });
+                                }
+                              }}
+                            />
+                            <div className="absolute left-2 top-1/2 -translate-y-1/2">
+                              {getValidationIcon(btwValidation)}
+                            </div>
+                          </div>
+                        </FormControl>
+                        {btwValidation.message && (
+                          <p className={`text-xs ${btwValidation.status === 'success' ? 'text-green-600' : 'text-red-600'}`}>
+                            {btwValidation.message}
+                          </p>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="kvkNumber"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>رقم KVK *</FormLabel>
+                        <FormControl>
+                          <div className="relative">
+                            <Input 
+                              {...field}
+                              value={field.value || ""}
+                              placeholder="98446908"
+                              onChange={(e) => {
+                                field.onChange(e);
+                                if (verificationState === 'verified' || verificationState === 'failed') {
+                                  setVerificationState('not_verified');
+                                  setKvkValidation({ status: 'idle' });
+                                }
+                              }}
+                            />
+                            <div className="absolute left-2 top-1/2 -translate-y-1/2">
+                              {getValidationIcon(kvkValidation)}
+                            </div>
+                          </div>
+                        </FormControl>
+                        {kvkValidation.message && (
+                          <p className={`text-xs ${kvkValidation.status === 'success' ? 'text-green-600' : 'text-red-600'}`}>
+                            {kvkValidation.message}
+                          </p>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name="phone"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>رقم الهاتف</FormLabel>
+                      <FormControl>
+                        <Input 
+                          {...field}
+                          value={field.value || ""}
+                          placeholder="+31 6 12345678"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="notes"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>ملاحظات</FormLabel>
+                      <FormControl>
+                        <Textarea 
+                          {...field}
+                          value={field.value || ""}
+                          placeholder="أي ملاحظات إضافية عن العميل"
+                          rows={3}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </TabsContent>
+
+              {/* تبويب العملاء غير الأوروبيين */}
+              <TabsContent value="non-eu" className="space-y-4">
+                <Alert className="bg-amber-50 dark:bg-amber-950 border-amber-200 dark:border-amber-800">
+                  <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  <AlertDescription className="text-amber-800 dark:text-amber-200">
+                    تنبيه: هذا النموذج مخصص للشركات خارج الاتحاد الأوروبي ولا يتضمن التحقق التلقائي من البيانات. 
+                    يرجى التأكد من صحة المعلومات المدخلة.
+                  </AlertDescription>
+                </Alert>
+
+                {/* نفس الحقول مع تعطيل التحقق */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="name"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>اسم العميل *</FormLabel>
+                        <FormControl>
+                          <Input 
+                            {...field} 
+                            placeholder="اسم الشركة أو العميل"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="email"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>البريد الإلكتروني</FormLabel>
+                        <FormControl>
+                          <Input 
+                            {...field}
+                            value={field.value || ""}
+                            type="email"
+                            placeholder="example@company.com"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name="address"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>العنوان *</FormLabel>
+                      <FormControl>
+                        <Textarea 
+                          {...field}
+                          placeholder="العنوان الكامل للعميل"
+                          rows={2}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="iban"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>رقم IBAN *</FormLabel>
+                      <FormControl>
+                        <Input 
+                          {...field}
+                          placeholder="NL91ABNA0417164300"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="btwNumber"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>رقم BTW (اختياري)</FormLabel>
+                        <FormControl>
+                          <Input 
+                            {...field}
+                            value={field.value || ""}
+                            placeholder="رقم التعريف الضريبي"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="kvkNumber"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>رقم السجل التجاري (اختياري)</FormLabel>
+                        <FormControl>
+                          <Input 
+                            {...field}
+                            value={field.value || ""}
+                            placeholder="رقم السجل التجاري"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name="phone"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>رقم الهاتف</FormLabel>
+                      <FormControl>
+                        <Input 
+                          {...field}
+                          value={field.value || ""}
+                          placeholder="+1 234 567 8900"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="notes"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>ملاحظات</FormLabel>
+                      <FormControl>
+                        <Textarea 
+                          {...field}
+                          value={field.value || ""}
+                          placeholder="أي ملاحظات إضافية عن العميل"
+                          rows={3}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </TabsContent>
+
+              <DialogFooter className="gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    onOpenChange(false);
+                    resetForm();
+                  }}
+                >
+                  إلغاء
+                </Button>
+                <Button 
+                  type="submit" 
+                  disabled={isSubmitDisabled()}
+                >
+                  {getSubmitButtonContent()}
+                </Button>
+              </DialogFooter>
+            </form>
+          </Form>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+═══════════════════════════════════════════════════════════════════════════════
+🔧 5. HELPER FUNCTIONS (API Request)
+═══════════════════════════════════════════════════════════════════════════════
+
+// lib/queryClient.ts
+
+import { QueryClient } from '@tanstack/react-query';
+
+export const queryClient = new QueryClient();
+
+export async function apiRequest(
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  url: string,
+  data?: any
+) {
+  const options: RequestInit = {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  };
+
+  if (data && method !== 'GET') {
+    options.body = JSON.stringify(data);
+  }
+
+  const response = await fetch(url, options);
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.message || 'حدث خطأ');
+  }
+
+  return response;
+}
+
+═══════════════════════════════════════════════════════════════════════════════
+🌐 6. المتغيرات البيئية المطلوبة
+═══════════════════════════════════════════════════════════════════════════════
+
+# .env
+
+# لـ KVK API (احصل على المفتاح من https://overheid.io)
+OVERHEID_API_KEY=your_api_key_here
+
+# قاعدة البيانات
+DATABASE_URL=postgresql://user:password@localhost:5432/dbname
+
+═══════════════════════════════════════════════════════════════════════════════
+📚 7. ملاحظات وتعليمات مهمة
+═══════════════════════════════════════════════════════════════════════════════
+
+✅ الميزات الرئيسية:
+━━━━━━━━━━━━━━━━━━
+1. نموذج مزدوج (عملاء أوروبيين وغير أوروبيين)
+2. التحقق التلقائي من BTW عبر VIES API (مجاني)
+3. التحقق من KVK عبر Overheid.io API (يحتاج API key)
+4. ملء البيانات تلقائياً من الـ APIs
+5. أيقونات تفاعلية للتحقق
+6. دعم التعديل والإضافة
+7. واجهة عربية كاملة
+
+🔑 APIs المستخدمة:
+━━━━━━━━━━━━━━━━━━
+1. VIES API: https://ec.europa.eu/taxation_customs/vies/rest-api/
+   - مجاني 100%
+   - للتحقق من أرقام VAT/BTW الأوروبية
+
+2. Overheid.io: https://overheid.io/
+   - يحتاج تسجيل للحصول على API key
+   - للتحقق من أرقام KVK الهولندية
+   - لديهم خطة مجانية محدودة
+
+📦 خطوات التنصيب:
+━━━━━━━━━━━━━━━━━━
+1. تثبيت المكتبات المذكورة أعلاه
+2. إنشاء جدول contacts في قاعدة البيانات
+3. تسجيل حساب في Overheid.io والحصول على API key
+4. إضافة المتغيرات البيئية
+5. استيراد المكونات والأكواد
+6. تشغيل التطبيق
+
+🎨 التخصيص:
+━━━━━━━━━━━━━
+- يمكنك تغيير التنسيق والألوان حسب احتياجك
+- إضافة المزيد من الحقول في Schema
+- تخصيص رسائل الأخطاء
+- إضافة المزيد من عمليات التحقق
+
+🐛 التعامل مع الأخطاء:
+━━━━━━━━━━━━━━━━━━━
+- جميع الطلبات محاطة بـ try/catch
+- رسائل خطأ واضحة بالعربية
+- معالجة حالات فشل API
+- التحقق من صيغة البيانات قبل الإرسال
+
+⚠️ تحذيرات:
+━━━━━━━━━━━━
+- VIES API قد يكون بطيئاً أحياناً
+- Overheid.io محدود بعدد طلبات معين
+- تأكد من حماية API keys
+- استخدم HTTPS في الإنتاج
+
+═══════════════════════════════════════════════════════════════════════════════
+🎯 8. كيفية الاستخدام
+═══════════════════════════════════════════════════════════════════════════════
+
+// في صفحتك الرئيسية:
+
+import { useState } from 'react';
+import { AddCustomerDialog } from '@/components/AddCustomerDialog';
+
+function MyPage() {
+  const [dialogOpen, setDialogOpen] = useState(false);
+
+  const handleCustomerAdded = (customer) => {
+    console.log('عميل جديد:', customer);
+    // قم بتحديث قائمة العملاء
+  };
+
+  return (
+    <div>
+      <button onClick={() => setDialogOpen(true)}>
+        إضافة عميل جديد
+      </button>
+
+      <AddCustomerDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        onCustomerAdded={handleCustomerAdded}
+      />
+    </div>
+  );
+}
+
+// للتعديل:
+<AddCustomerDialog
+  open={dialogOpen}
+  onOpenChange={setDialogOpen}
+  existingContact={selectedContact}
+  onCustomerAdded={handleCustomerUpdated}
+/>
+
+═══════════════════════════════════════════════════════════════════════════════
+📄 نهاية الملف
+═══════════════════════════════════════════════════════════════════════════════
+
+تم إعداد هذا الملف بواسطة: Replit Agent
+التاريخ: 2025
+
+ملاحظة: هذا الكود جاهز للاستخدام ويحتوي على جميع الميزات الموجودة في النظام الأصلي.
+يرجى التأكد من تثبيت جميع المكتبات المطلوبة وإعداد قاعدة البيانات قبل الاستخدام.
+
+للاستفسارات أو التحسينات، يمكنك تعديل الكود حسب احتياجاتك.
+
+═══════════════════════════════════════════════════════════════════════════════

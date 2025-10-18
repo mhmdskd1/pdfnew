@@ -1,0 +1,1 @@
+nodemailer package should be installed for email functionality
